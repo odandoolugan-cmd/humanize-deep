@@ -698,6 +698,115 @@ const fuentes12 = new FuentesHumanize16();
 // ============================================
 // 🧠 FALLBACK IA CON REHUMANIZACIÓN INTELIGENTE
 // ============================================
+// ============================================
+// 🧹 FALLBACK INTELIGENTE — Dedup + Filtro + Relevancia (Humanize)
+// ============================================
+
+// Deduplicar sinónimos
+function deduplicarSinonimos(sinonimos) {
+    const unicos = [];
+    const vistos = new Set();
+    for (const s of sinonimos) {
+        const clave = s.toLowerCase().trim();
+        if (clave.length < 3) continue;  // Ignorar muy cortos
+        if (clave === 'null' || clave === 'undefined') continue;
+        if (!vistos.has(clave)) {
+            vistos.add(clave);
+            unicos.push(s);
+        }
+    }
+    return unicos;
+}
+
+// Filtrar palabras basura (stopwords)
+function filtrarStopwords(palabras) {
+    const stopwords = ['de', 'la', 'el', 'los', 'las', 'un', 'una', 'unos', 'unas', 
+                       'y', 'o', 'pero', 'que', 'con', 'por', 'para', 'sin', 'sobre',
+                       'este', 'esta', 'estos', 'estas', 'aquel', 'aquella', 'muy',
+                       'del', 'al', 'es', 'son', 'fue', 'ha', 'han', 'ser', 'estar'];
+    return palabras.filter(p => !stopwords.includes(p.toLowerCase()) && p.length > 3);
+}
+
+// Calcular naturalidad del texto
+function calcularNaturalidad(texto) {
+    if (!texto || texto.length < 50) return 0;
+    let score = 50;  // Base
+    
+    // 1. Variedad de conectores (+10)
+    const conectores = ['además', 'sin embargo', 'por lo tanto', 'no obstante', 
+                        'en consecuencia', 'por el contrario', 'asimismo', 'igualmente'];
+    const conectoresCount = conectores.filter(c => texto.toLowerCase().includes(c)).length;
+    if (conectoresCount >= 3) score += 10;
+    else if (conectoresCount >= 1) score += 5;
+    
+    // 2. Variedad de longitud de frases (+10)
+    const frases = texto.split(/[.!?]+/).filter(f => f.trim().length > 0);
+    if (frases.length > 3) {
+        const longitudes = frases.map(f => f.split(/\s+/).length);
+        const media = longitudes.reduce((a, b) => a + b, 0) / longitudes.length;
+        const varianza = longitudes.reduce((a, b) => a + Math.pow(b - media, 2), 0) / longitudes.length;
+        if (varianza > 10) score += 10;
+    }
+    
+    // 3. Sin repeticiones excesivas (+10)
+    const palabras = (texto.toLowerCase().match(/[a-záéíóúüñ]{5,}/g) || []);
+    const frecuencias = {};
+    palabras.forEach(p => frecuencias[p] = (frecuencias[p] || 0) + 1);
+    const maxRepeticiones = Math.max(...Object.values(frecuencias), 0);
+    if (maxRepeticiones < 5) score += 10;
+    
+    // 4. Sin muletillas IA (+10)
+    const muletillas = ['en conclusión', 'por otro lado', 'cabe destacar', 'es importante señalar'];
+    const muletillasCount = muletillas.filter(m => texto.toLowerCase().includes(m)).length;
+    if (muletillasCount === 0) score += 10;
+    
+    // 5. Longitud adecuada (+10)
+    if (palabras.length > 100) score += 10;
+    
+    return Math.min(100, score);
+}
+
+// Deduplicar correcciones de LanguageTool
+function deduplicarCorrecciones(matches) {
+    const vistos = new Set();
+    return matches.filter(m => {
+        const clave = (m.offset || 0) + '_' + (m.length || 0) + '_' + (m.replacements?.[0]?.value || '');
+        if (vistos.has(clave)) return false;
+        vistos.add(clave);
+        return true;
+    });
+}
+
+// Resumen extendido de humanización
+function generarResumenHumanize(textoOriginal, textoHumanizado, stats) {
+    let resumen = '';
+    
+    resumen += `📊 ANÁLISIS DE HUMANIZACIÓN\n\n`;
+    resumen += `TEXTO ORIGINAL:\n`;
+    resumen += `  • Palabras: ${stats.original}\n`;
+    resumen += `  • Naturalidad: ${stats.naturalidadOriginal}%\n\n`;
+    
+    resumen += `TEXTO HUMANIZADO:\n`;
+    resumen += `  • Palabras: ${stats.final}\n`;
+    resumen += `  • Naturalidad: ${stats.naturalidadFinal}%\n\n`;
+    
+    resumen += `MEJORAS APLICADAS:\n`;
+    resumen += `  • Sinónimos: ${stats.sinonimos} aplicados\n`;
+    resumen += `  • Correcciones: ${stats.correcciones} aplicadas\n`;
+    resumen += `  • Conectores: ${stats.conectores} variados\n\n`;
+    
+    resumen += `MEJORA DE NATURALIDAD: ${stats.mejora > 0 ? '+' : ''}${stats.mejora}%\n`;
+    if (stats.mejora > 20) resumen += `  ✅ Mejora significativa\n`;
+    else if (stats.mejora > 10) resumen += `  📈 Mejora moderada\n`;
+    else resumen += `  📊 Mejora leve\n`;
+    
+    return resumen;
+}
+
+// ============================================
+// 🔬 FALLBACK DE HUMANIZACIÓN
+// ============================================
+
 async function rehumanizarConAPIs(textoOriginal) {
     try {
         if (!textoOriginal || textoOriginal.length < 20) return textoOriginal;
@@ -717,10 +826,13 @@ async function rehumanizarConAPIs(textoOriginal) {
         let sinonimosAplicados = 0;
         for (const palabra of repetidas) {
             try {
-                const sinonimos = await obtenerSinonimos(palabra);
+                const sinonimosRaw = await obtenerSinonimos(palabra);
+                // 🔥 APLICAR DEDUP + FILTRO
+                const sinonimos = deduplicarSinonimos(sinonimosRaw).filter(s => 
+                    s.toLowerCase() !== palabra.toLowerCase() && s.length >= 3
+                );
                 if (sinonimos.length > 0) {
                     const reemplazo = sinonimos[0];
-                    // Reemplazar solo 1-2 apariciones para no romper el significado
                     let reemplazos = 0;
                     texto = texto.replace(new RegExp(`\\b${palabra}\\b`, 'gi'), (match) => {
                         if (reemplazos < 2) { reemplazos++; sinonimosAplicados++; return reemplazo; }
@@ -729,14 +841,15 @@ async function rehumanizarConAPIs(textoOriginal) {
                 }
             } catch(e) {}
         }
-        if (sinonimosAplicados > 0) Diagnostico.log(`💡 ${sinonimosAplicados} sinónimos aplicados via Datamuse`, 'ok');
+        if (sinonimosAplicados > 0) Diagnostico.log(`💡 ${sinonimosAplicados} sinónimos aplicados via Datamuse (deduplicados)`, 'ok');
         
         // === PASO 3: Corrección gramatical con LanguageTool ===
         try {
-            const matches = await corregirConLanguageTool(texto.substring(0, 2000));
+            const matchesRaw = await corregirConLanguageTool(texto.substring(0, 2000));
+            // 🔥 APLICAR DEDUP
+            const matches = deduplicarCorrecciones(matchesRaw || []);
             if (matches && matches.length > 0) {
                 let correccionesAplicadas = 0;
-                // Aplicar en orden inverso para no desajustar offsets
                 const matchesOrdenados = [...matches].sort((a, b) => b.offset - a.offset);
                 for (const m of matchesOrdenados) {
                     if (m.replacements && m.replacements.length > 0 && m.rule?.issueType !== 'style') {
@@ -1397,5 +1510,6 @@ document.getElementById('descargarWordBtn').addEventListener('click', async () =
     console.log('✅ Sistema listo');
 })();
 <script src="./mejoras/mejoras.js" defer></script>
+<script src="nucleo_global.js"></script>
 </body>
 </html>
